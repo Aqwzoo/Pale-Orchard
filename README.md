@@ -4,7 +4,7 @@
 
 ---
 
-## [ DOWNLOAD PALE ORCHARD (.ZIP) ](https://github.com)
+## [ Download Pale Orchard (.zip) ](https://github.com)
 
 *Offline standalone browser build • No launcher, account, or internet connection required*
 
