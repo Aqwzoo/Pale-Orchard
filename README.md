@@ -4,7 +4,7 @@
 
 ---
 
-## [ Download Pale Orchard (.zip) ](https://github.com/Aqwzoo/Pale-Orchard)
+## [Download Pale Orchard (.zip)](https://github.com/Aqwzoo/Pale-Orchard/archive/refs/heads/main.zip)
 
 *Offline standalone browser build • No launcher, account, or internet connection required*
 
