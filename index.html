@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#07080b" />
+  <meta name="description" content="PALE ORCHARD — Offline 3D PS1/low-poly psychological survival horror." />
+  <title>PALE ORCHARD</title>
+
+  <!--
+    Optional serif webfont enhancement when online.
+    media="print" + onload swap prevents offline browsers from stalling initial paint;
+    falls back seamlessly to Times New Roman / Georgia serif stack.
+  -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,400;0,500;0,600;1,400&display=swap"
+    rel="stylesheet"
+    media="print"
+    onload="this.media='all'"
+  />
+
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="state-gate crt-subtle">
+
+  <!-- =========================================================
+       LIVE 3D / FALLBACK CANVAS & ATMOSPHERIC FX LAYERS
+       ========================================================= -->
+  <div id="game-canvas-container" aria-hidden="true">
+    <canvas id="game-canvas"></canvas>
+  </div>
+
+  <div id="fx-lightning" aria-hidden="true"></div>
+  <div id="fx-vignette" aria-hidden="true"></div>
+  <div id="fx-damage-edge" aria-hidden="true"></div>
+  <div id="fx-scanlines" aria-hidden="true"></div>
+  <div id="fx-grain" aria-hidden="true"></div>
+
+  <!-- =========================================================
+       FIRST-LAUNCH LOCAL STORAGE & SURVIVOR GATE
+       ========================================================= -->
+  <div id="storage-gate-modal" class="modal-backdrop modal-gate" role="dialog" aria-modal="true" aria-labelledby="gate-heading">
+    <div class="modal-panel gate-panel">
+      <div class="ornament-line"></div>
+      <p class="eyebrow-text">LOCAL ARCHIVE NOTICE</p>
+      <h1 id="gate-heading" class="gate-title">PALE ORCHARD</h1>
+      <div class="ornament-line ornament-short"></div>
+
+      <p class="gate-copy">
+        No account, sign-in, or internet connection is required. Your survivor progress, exact completion percentage, playtime, and display preferences are stored <strong>exclusively on this device</strong> using browser local storage.
+      </p>
+      <p class="gate-subcopy">
+        Clearing your browser site data will erase local saves. You can switch or add different survivor names later inside any Save Slot.
+      </p>
+
+      <div id="gate-storage-warning" class="inline-warning hidden" role="alert">
+        Browser local storage appears restricted in this window. Progress will persist only for this session unless storage is allowed.
+      </div>
+
+      <form id="gate-form" class="gate-form" novalidate>
+        <label for="gate-name-input" class="field-label">SURVIVOR NAME</label>
+        <input
+          id="gate-name-input"
+          class="text-input"
+          type="text"
+          maxlength="20"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Enter your name..."
+          required
+        />
+        <p id="gate-name-error" class="field-error hidden" role="alert"></p>
+
+        <button id="gate-accept-btn" type="submit" class="btn-primary gate-submit-btn">
+          ACCEPT LOCAL STORAGE &amp; ENTER
+        </button>
+      </form>
+      <div class="ornament-line bottom-ornament"></div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       TITLE SCREEN (RESIDENT EVIL VILLAGE-STYLE LAYOUT)
+       ========================================================= -->
+  <section id="title-screen" class="title-screen hidden" aria-label="Main Menu">
+    <!-- Subtle Atmospheric Drifting Mist Layers -->
+    <div class="mist-layer mist-back" aria-hidden="true"></div>
+    <div class="mist-layer mist-mid" aria-hidden="true"></div>
+
+    <!-- Subtle Returning Survivor Profile Switcher (Top Right) -->
+    <div class="title-top-bar">
+      <div id="title-engine-status" class="engine-status-pill" aria-live="polite">
+        <span class="status-dot"></span>
+        <span id="title-engine-status-text">TWILIGHT VIEW</span>
+      </div>
+      <button id="title-profile-btn" type="button" class="profile-pill" title="Change default survivor name">
+        <span class="profile-label">SURVIVOR</span>
+        <span id="title-profile-name" class="profile-name">UNNAMED</span>
+      </button>
+    </div>
+
+    <!-- Upper-Middle Iconic Serif Title with Mist Drift -->
+    <header class="title-masthead">
+      <p class="title-prelude">CHAPTER ZERO &mdash; THE OUTER GROVE</p>
+      <h1 class="game-title" data-text="PALE ORCHARD">PALE ORCHARD</h1>
+      <div class="title-rule" aria-hidden="true">
+        <span class="rule-line"></span>
+        <span class="rule-diamond"></span>
+        <span class="rule-line"></span>
+      </div>
+      <div class="mist-layer mist-title" aria-hidden="true"></div>
+    </header>
+
+    <!-- Lower-Left / Center Vertical Menu Stack -->
+    <nav class="title-menu" aria-label="Primary menu">
+      <button id="btn-new-game" type="button" class="menu-btn">
+        <span class="menu-btn-marker" aria-hidden="true"></span>
+        <span class="menu-btn-label">CREATE NEW GAME</span>
+      </button>
+      <button id="btn-load-game" type="button" class="menu-btn">
+        <span class="menu-btn-marker" aria-hidden="true"></span>
+        <span class="menu-btn-label">LOAD GAME</span>
+      </button>
+      <button id="btn-settings" type="button" class="menu-btn">
+        <span class="menu-btn-marker" aria-hidden="true"></span>
+        <span class="menu-btn-label">SETTINGS</span>
+      </button>
+      <button id="btn-changelog" type="button" class="menu-btn">
+        <span class="menu-btn-marker" aria-hidden="true"></span>
+        <span class="menu-btn-label">UPDATE LOGS</span>
+      </button>
+    </nav>
+
+    <!-- Bottom Center Copyright Notice -->
+    <footer class="title-footer">
+      <p>&copy; 2026 Pale Orchard. All Rights Reserved.</p>
+    </footer>
+  </section>
+
+  <!-- =========================================================
+       IN-GAME HUD (HOOKED TO engine.js VIA PaleOrchardUI)
+       ========================================================= -->
+  <div id="gameplay-hud" class="gameplay-hud hidden" aria-live="polite">
+    <!-- Top Left Chapter Banner -->
+    <div id="hud-chapter-banner" class="hud-chapter-banner hidden">
+      <span id="hud-chapter-title" class="chapter-kicker">PROLOGUE</span>
+      <span id="hud-chapter-location" class="chapter-location">The Outer Gate</span>
+    </div>
+
+    <!-- Top Right Utility & Live Timer -->
+    <div class="hud-top-right">
+      <div id="hud-lantern-badge" class="hud-badge">LANTERN ON</div>
+      <div id="hud-stealth-badge" class="hud-badge hidden">HIDDEN</div>
+      <div id="hud-playtime-badge" class="hud-timer">00:00:00</div>
+      <button id="hud-pause-btn" type="button" class="hud-icon-btn" aria-label="Pause game">
+        &#10074;&#10074;
+      </button>
+    </div>
+
+    <!-- Center Crosshair / Reticle -->
+    <div id="hud-reticle" class="hud-reticle" aria-hidden="true">
+      <span class="reticle-dot"></span>
+      <span class="reticle-ring"></span>
+    </div>
+
+    <!-- Context Interaction Prompt -->
+    <div id="hud-interact-prompt" class="hud-interact-prompt hidden">
+      <span id="hud-interact-key" class="keycap-mini">E</span>
+      <span id="hud-interact-text">Inspect</span>
+    </div>
+
+    <!-- Heartbeat Skill Check Ring Overlay -->
+    <div id="skill-check-overlay" class="skill-check-overlay hidden" role="status" aria-live="assertive">
+      <div class="skill-check-ring-wrap">
+        <svg viewBox="0 0 160 160" class="skill-check-svg" aria-hidden="true">
+          <circle cx="80" cy="80" r="62" class="sc-track" />
+          <circle id="skill-check-zone" cx="80" cy="80" r="62" class="sc-zone" stroke-dasharray="48 390" stroke-dashoffset="-70" />
+          <line id="skill-check-needle" x1="80" y1="80" x2="80" y2="12" class="sc-needle" />
+          <circle cx="80" cy="80" r="6" class="sc-pivot" />
+        </svg>
+        <div class="skill-check-center">
+          <span id="skill-check-key" class="sc-key">SPACE</span>
+        </div>
+      </div>
+      <p id="skill-check-feedback" class="sc-feedback">STEADY YOUR BREATH</p>
+    </div>
+
+    <!-- Subtitle Bar -->
+    <div id="subtitle-bar" class="subtitle-bar hidden"></div>
+
+    <!-- Bottom Left Minimal Survival Status -->
+    <div id="hud-status-cluster" class="hud-status-cluster">
+      <div class="status-meter">
+        <div class="status-meter-head">
+          <span>LANTERN OIL</span>
+          <span id="hud-oil-text">100%</span>
+        </div>
+        <div class="meter-track"><div id="hud-oil-fill" class="meter-fill meter-oil" style="width: 100%;"></div></div>
+      </div>
+      <div class="status-meter">
+        <div class="status-meter-head">
+          <span>COMPOSURE</span>
+        </div>
+        <div class="meter-track"><div id="hud-composure-fill" class="meter-fill meter-composure" style="width: 100%;"></div></div>
+      </div>
+      <div class="status-meter status-meter-thin">
+        <div class="meter-track"><div id="hud-stamina-fill" class="meter-fill meter-stamina" style="width: 100%;"></div></div>
+      </div>
+    </div>
+
+    <!-- Mobile / Touch Virtual Controls Layer -->
+    <div id="touch-controls" class="touch-controls hidden" aria-label="Touch controls">
+      <div id="touch-look-zone" class="touch-look-zone"></div>
+
+      <div id="touch-move-zone" class="touch-move-zone">
+        <div id="touch-move-base" class="touch-stick-base">
+          <div id="touch-move-knob" class="touch-stick-knob"></div>
+        </div>
+      </div>
+
+      <div class="touch-utility-cluster">
+        <button id="touch-btn-bag" type="button" class="touch-btn touch-btn-sm">BAG</button>
+        <button id="touch-btn-lantern" type="button" class="touch-btn touch-btn-sm">LANTERN</button>
+        <button id="touch-btn-crouch" type="button" class="touch-btn touch-btn-sm">CROUCH</button>
+        <button id="touch-btn-sprint" type="button" class="touch-btn touch-btn-sm">SPRINT</button>
+        <button id="touch-btn-pause" type="button" class="touch-btn touch-btn-sm">MENU</button>
+      </div>
+
+      <div class="touch-action-cluster">
+        <button id="touch-btn-drag" type="button" class="touch-btn touch-btn-action hidden">HOLD<br/>DRAG</button>
+        <button id="touch-btn-interact" type="button" class="touch-btn touch-btn-primary">INTERACT</button>
+        <button id="touch-btn-skill" type="button" class="touch-btn touch-btn-skill hidden">SKILL<br/>CHECK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       CREATE NEW GAME MODAL (3 SAVE SLOTS)
+       ========================================================= -->
+  <div id="new-game-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="new-game-heading">
+    <div class="modal-panel modal-wide">
+      <div class="modal-header">
+        <div>
+          <p class="eyebrow-text">NEW RECORD</p>
+          <h2 id="new-game-heading" class="modal-title">CREATE NEW GAME</h2>
+        </div>
+        <button type="button" class="modal-close-btn" data-close-modal="new-game-modal" aria-label="Close">&times;</button>
+      </div>
+
+      <p class="modal-lead">Select one of the three local Save Slots and confirm the Survivor Name for this run.</p>
+
+      <div id="new-game-slots" class="slot-selector-grid" role="radiogroup" aria-label="Choose save slot"></div>
+
+      <div class="new-game-name-row">
+        <label for="new-game-name-input" class="field-label">SURVIVOR NAME FOR SELECTED SLOT</label>
+        <input
+          id="new-game-name-input"
+          class="text-input"
+          type="text"
+          maxlength="20"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Enter survivor name..."
+        />
+        <p id="new-game-name-error" class="field-error hidden" role="alert"></p>
+      </div>
+
+      <div id="new-game-overwrite-warning" class="inline-warning hidden">
+        This slot already contains a saved record. Starting a new game here will permanently overwrite it.
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="new-game-modal">CANCEL</button>
+        <button id="btn-confirm-new-game" type="button" class="btn-primary">BEGIN DESCENT</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       LOAD GAME MODAL (RESIDENT EVIL-STYLE SAVE LIST)
+       ========================================================= -->
+  <div id="load-game-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="load-game-heading">
+    <div class="modal-panel modal-wide">
+      <div class="modal-header">
+        <div>
+          <p class="eyebrow-text">LOCAL ARCHIVE</p>
+          <h2 id="load-game-heading" class="modal-title">LOAD GAME</h2>
+        </div>
+        <button type="button" class="modal-close-btn" data-close-modal="load-game-modal" aria-label="Close">&times;</button>
+      </div>
+
+      <p class="modal-lead">Completion percentage updates dynamically across discovered items, unlocked gates, solved puzzles, and endings unlocked.</p>
+
+      <div id="load-game-slots" class="save-list"></div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="load-game-modal">BACK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       COMPREHENSIVE 4-TAB SETTINGS MENU
+       ========================================================= -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-heading">
+    <div class="modal-panel modal-xl">
+      <div class="modal-header">
+        <div>
+          <p class="eyebrow-text">PREFERENCES &amp; REFERENCE</p>
+          <h2 id="settings-heading" class="modal-title">SETTINGS</h2>
+        </div>
+        <button id="btn-close-settings" type="button" class="modal-close-btn" aria-label="Close settings">&times;</button>
+      </div>
+
+      <!-- 4 Settings Tabs -->
+      <div id="settings-tabs" class="tab-bar" role="tablist" aria-label="Settings categories">
+        <button type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="tab-graphics" data-tab="graphics">
+          GRAPHICS &amp; DISPLAY
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-audio" data-tab="audio">
+          AUDIO
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-controls" data-tab="controls">
+          CONTROLS &amp; GAMEPLAY
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-guide" data-tab="guide">
+          HOW TO PLAY
+        </button>
+      </div>
+
+      <div class="settings-body">
+        <!-- TAB 1: GRAPHICS & DISPLAY -->
+        <div id="tab-graphics" class="tab-panel active" role="tabpanel">
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-resolution" class="setting-label">Render Resolution / PS1 Pixel Crunch</label>
+              <p class="setting-desc">Scales internal 3D resolution and applies crisp nearest-neighbor scaling.</p>
+            </div>
+            <div class="setting-control">
+              <select id="set-resolution" class="select-input">
+                <option value="1.0">Ultra Crisp 100%</option>
+                <option value="0.5">Classic PS1 50%</option>
+                <option value="0.35">Gritty VHS 35%</option>
+                <option value="0.25">Handheld 25%</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-label">PS1 Vertex Jitter / Affine Wobble</span>
+              <p class="setting-desc">Snaps geometry vertices to a low-precision grid for authentic 1998 wobble.</p>
+            </div>
+            <div class="setting-control">
+              <button id="set-ps1-jitter" type="button" class="toggle-btn" role="switch" aria-checked="true">ON</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-crt-mode" class="setting-label">CRT Scanlines &amp; Film Grain</label>
+              <p class="setting-desc">Adds analog phosphor lines and drifting atmospheric film noise.</p>
+            </div>
+            <div class="setting-control">
+              <select id="set-crt-mode" class="select-input">
+                <option value="off">Off</option>
+                <option value="subtle">Subtle</option>
+                <option value="heavy">Heavy</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-shadow-quality" class="setting-label">Shadow Quality</label>
+              <p class="setting-desc">Controls real-time lantern and lightning shadow map fidelity.</p>
+            </div>
+            <div class="setting-control">
+              <select id="set-shadow-quality" class="select-input">
+                <option value="off">Off</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-brightness" class="setting-label">Brightness / Gamma</label>
+              <p class="setting-desc">Calibrate twilight shadows until the distant tree silhouette is barely legible.</p>
+            </div>
+            <div class="setting-control setting-slider-wrap">
+              <input id="set-brightness" type="range" min="0.5" max="2.0" step="0.05" value="1.0" class="range-input" />
+              <span id="set-brightness-val" class="slider-value">1.00</span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-fov" class="setting-label">Field of View (FOV)</label>
+              <p class="setting-desc">Lower values feel claustrophobic; higher values widen peripheral awareness.</p>
+            </div>
+            <div class="setting-control setting-slider-wrap">
+              <input id="set-fov" type="range" min="60" max="105" step="1" value="75" class="range-input" />
+              <span id="set-fov-val" class="slider-value">75&deg;</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: AUDIO -->
+        <div id="tab-audio" class="tab-panel" role="tabpanel">
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-master-vol" class="setting-label">Master Volume</label>
+              <p class="setting-desc">Global output level for all Web Audio synthesizer and foley channels.</p>
+            </div>
+            <div class="setting-control setting-slider-wrap">
+              <input id="set-master-vol" type="range" min="0" max="100" step="1" value="80" class="range-input" />
+              <span id="set-master-vol-val" class="slider-value">80%</span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-ambience-vol" class="setting-label">Horror Ambience &amp; Music</label>
+              <p class="setting-desc">Orchard wind, creaking timber, distant thunder, and low bowed drones.</p>
+            </div>
+            <div class="setting-control setting-slider-wrap">
+              <input id="set-ambience-vol" type="range" min="0" max="100" step="1" value="70" class="range-input" />
+              <span id="set-ambience-vol-val" class="slider-value">70%</span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-sfx-vol" class="setting-label">SFX &amp; Footsteps</label>
+              <p class="setting-desc">Gravel steps, lock clicks, dragged stone, lantern latch, and gate hinges.</p>
+            </div>
+            <div class="setting-control setting-slider-wrap">
+              <input id="set-sfx-vol" type="range" min="0" max="100" step="1" value="85" class="range-input" />
+              <span id="set-sfx-vol-val" class="slider-value">85%</span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-heartbeat-vol" class="setting-label">Heartbeat &amp; Scare Intensity</label>
+              <p class="setting-desc">Proximity pulse cues, stingers, and skill-check metronome intensity.</p>
+            </div>
+            <div class="setting-control setting-slider-wrap">
+              <input id="set-heartbeat-vol" type="range" min="0" max="100" step="1" value="90" class="range-input" />
+              <span id="set-heartbeat-vol-val" class="slider-value">90%</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: CONTROLS & GAMEPLAY -->
+        <div id="tab-controls" class="tab-panel" role="tabpanel">
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-sensitivity" class="setting-label">Mouse / Touch Look Sensitivity</label>
+              <p class="setting-desc">Adjusts horizontal and vertical camera rotation speed for mouse and drag-look.</p>
+            </div>
+            <div class="setting-control setting-slider-wrap">
+              <input id="set-sensitivity" type="range" min="0.2" max="2.5" step="0.1" value="1.0" class="range-input" />
+              <span id="set-sensitivity-val" class="slider-value">1.0x</span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-label">Invert Y-Axis</span>
+              <p class="setting-desc">Reverses upward and downward camera pitch input.</p>
+            </div>
+            <div class="setting-control">
+              <button id="set-invert-y" type="button" class="toggle-btn" role="switch" aria-checked="false">OFF</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-control-mode" class="setting-label">Control Mode</label>
+              <p class="setting-desc">Choose automatic device detection or force desktop/touch input layouts.</p>
+            </div>
+            <div class="setting-control">
+              <select id="set-control-mode" class="select-input">
+                <option value="auto">Auto-Detect</option>
+                <option value="desktop">Force Desktop Keyboard/Mouse</option>
+                <option value="mobile">Force Mobile Touch Joysticks</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 4: HOW TO PLAY & COMPLETE CONTROLS GUIDE -->
+        <div id="tab-guide" class="tab-panel" role="tabpanel">
+          <div class="guide-grid">
+            <div class="guide-card">
+              <h3 class="guide-heading">DESKTOP CONTROLS</h3>
+              <ul class="key-list">
+                <li><span class="key-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Move through the orchard</span></li>
+                <li><span class="key-group"><kbd>Shift</kbd></span><span>Sprint (drains stamina &amp; increases noise)</span></li>
+                <li><span class="key-group"><kbd>C</kbd></span><span>Crouch / Stealth behind grass &amp; stone walls</span></li>
+                <li><span class="key-group"><kbd>Mouse</kbd></span><span>Look around (Pointer Lock during play)</span></li>
+                <li><span class="key-group"><kbd>E</kbd> / <kbd>LMB</kbd></span><span>Inspect clues, read notes &amp; interact</span></li>
+                <li><span class="key-group"><kbd>Hold LMB</kbd> + Drag</span><span>Physically drag stones, fuel cans, fuses &amp; planks</span></li>
+                <li><span class="key-group"><kbd>Space</kbd></span><span>Hit rotating Skill Check rings</span></li>
+                <li><span class="key-group"><kbd>F</kbd></span><span>Toggle Oil Lantern on / off</span></li>
+                <li><span class="key-group"><kbd>Tab</kbd></span><span>Open Inventory &amp; Orchard Map</span></li>
+                <li><span class="key-group"><kbd>Esc</kbd></span><span>Pause Menu / Close active screen</span></li>
+              </ul>
+            </div>
+
+            <div class="guide-card">
+              <h3 class="guide-heading">MOBILE / TOUCH CONTROLS</h3>
+              <ul class="key-list">
+                <li><span class="touch-chip">LEFT STICK</span><span>Virtual thumbstick to walk &amp; sneak</span></li>
+                <li><span class="touch-chip">RIGHT DRAG</span><span>Drag anywhere on right side to look</span></li>
+                <li><span class="touch-chip">INTERACT</span><span>Context button to inspect notes &amp; open locks</span></li>
+                <li><span class="touch-chip">DRAG</span><span>Hold to haul heavy objects, fuses &amp; planks</span></li>
+                <li><span class="touch-chip">SKILL CHECK</span><span>Appears during tense lock &amp; hiding checks</span></li>
+                <li><span class="touch-chip">LANTERN</span><span>Quick toggle to conserve precious oil</span></li>
+                <li><span class="touch-chip">BAG</span><span>Inspect collected keys, relics &amp; area map</span></li>
+                <li><span class="touch-chip">CROUCH / SPRINT</span><span>Toggle low stance or burst run</span></li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="mechanics-grid">
+            <div class="mechanic-card">
+              <h4>RESIDENT EVIL LOCK PUZZLES</h4>
+              <p>Inspect padlocks, carved orchard crests, and rotating brass dials closely. Read weather-worn notes found near shrines and tool sheds for symbol sequences—missing clues lock out no ending, but observation saves precious oil.</p>
+            </div>
+            <div class="mechanic-card">
+              <h4>DRAGGING MECHANICS</h4>
+              <p>Blocked cellar hatches, collapsed fencing, and generator panels require physical effort. Hold <strong>Left Click + Drag</strong> (or hold <strong>DRAG</strong> on touch) to haul heavy stones, fuel cans, fuses, and wooden planks into position. Heavy objects muffle footsteps while moving, but slow your escape.</p>
+            </div>
+            <div class="mechanic-card">
+              <h4>HEARTBEAT SKILL CHECKS</h4>
+              <p>When prying rusted latches, forcing breaker relays, or hiding under threat, your pulse accelerates and a rotating ring appears. Press <strong>Spacebar</strong> (or tap <strong>SKILL CHECK</strong>) while the needle crosses the pale gold arc. Missing echoes noise through the orchard.</p>
+            </div>
+            <div class="mechanic-card">
+              <h4>LANTERN OIL MANAGEMENT</h4>
+              <p>Your brass oil lantern cuts through thick fog and reveals subtle carved markers, yet drains steadily while lit. Douse it with <strong>F</strong> (or <strong>LANTERN</strong>) when ducking into tall twilight grass—both to save oil reserves and to stay unseen by the antlered silhouette.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer settings-footer">
+        <span id="settings-save-status" class="save-status-note">Changes apply immediately and save locally.</span>
+        <div class="footer-actions">
+          <button id="btn-reset-settings" type="button" class="btn-secondary">RESET DEFAULTS</button>
+          <button id="btn-done-settings" type="button" class="btn-primary">DONE</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       DYNAMIC UPDATE LOGS MODAL (FED BY changelog.js)
+       ========================================================= -->
+  <div id="changelog-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="changelog-heading">
+    <div class="modal-panel modal-wide">
+      <div class="modal-header">
+        <div>
+          <p class="eyebrow-text">DEVELOPMENT ARCHIVE</p>
+          <h2 id="changelog-heading" class="modal-title">UPDATE LOGS</h2>
+        </div>
+        <button type="button" class="modal-close-btn" data-close-modal="changelog-modal" aria-label="Close">&times;</button>
+      </div>
+
+      <div id="changelog-list" class="changelog-scroll" role="region" aria-label="Patch notes"></div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="changelog-modal">CLOSE</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       IN-GAME PAUSE MENU
+       ========================================================= -->
+  <div id="pause-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pause-heading">
+    <div class="modal-panel modal-compact">
+      <p class="eyebrow-text" id="pause-chapter">PROLOGUE &mdash; THE OUTER GATE</p>
+      <h2 id="pause-heading" class="modal-title">PAUSED</h2>
+      <div class="ornament-line ornament-short"></div>
+
+      <div class="pause-stats">
+        <div>
+          <span class="stat-label">COMPLETION</span>
+          <span id="pause-completion" class="stat-value">0%</span>
+        </div>
+        <div>
+          <span class="stat-label">TIME PLAYED</span>
+          <span id="pause-playtime" class="stat-value tabular">00:00:00</span>
+        </div>
+      </div>
+
+      <div class="pause-menu-stack">
+        <button id="btn-pause-resume" type="button" class="btn-primary">RESUME</button>
+        <button id="btn-pause-save" type="button" class="btn-secondary">SAVE RECORD</button>
+        <button id="btn-pause-settings" type="button" class="btn-secondary">SETTINGS</button>
+        <button id="btn-pause-controls" type="button" class="btn-secondary">HOW TO PLAY</button>
+        <button id="btn-pause-title" type="button" class="btn-danger-outline">RETURN TO TITLE</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       INVENTORY & ORCHARD MAP MODAL (Tab / BAG)
+       ========================================================= -->
+  <div id="inventory-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="inventory-heading">
+    <div class="modal-panel modal-xl">
+      <div class="modal-header">
+        <div>
+          <p class="eyebrow-text">FIELD SATCHEL</p>
+          <h2 id="inventory-heading" class="modal-title">INVENTORY &amp; MAP</h2>
+        </div>
+        <button id="btn-close-inventory" type="button" class="modal-close-btn" data-close-modal="inventory-modal" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="inventory-layout">
+        <div class="inventory-col">
+          <h3 class="guide-heading">CARRIED ITEMS</h3>
+          <div id="inventory-list" class="inventory-list"></div>
+          <div class="inventory-detail-box">
+            <h4 id="inventory-detail-name">Brass Oil Lantern</h4>
+            <p id="inventory-detail-desc">A weathered storm lantern kept close through the cold orchard mist.</p>
+            <p id="inventory-detail-meta" class="meta-text">Active tool &mdash; press F to toggle.</p>
+          </div>
+          <div class="status-meter inventory-oil-box">
+            <div class="status-meter-head">
+              <span>LANTERN OIL RESERVE</span>
+              <span id="inventory-oil-val">100%</span>
+            </div>
+            <div class="meter-track"><div id="inventory-oil-bar" class="meter-fill meter-oil" style="width: 100%;"></div></div>
+          </div>
+        </div>
+
+        <div class="inventory-col">
+          <h3 class="guide-heading">ORCHARD SURVEY MAP</h3>
+          <div id="inventory-map-grid" class="map-grid" aria-label="Orchard sectors"></div>
+          <p class="map-legend">
+            <span class="legend-item"><span class="legend-dot dot-current"></span>Current Sector</span>
+            <span class="legend-item"><span class="legend-dot dot-visited"></span>Explored</span>
+            <span class="legend-item"><span class="legend-dot dot-locked"></span>Sealed Gate</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" data-close-modal="inventory-modal">CLOSE SATCHEL</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       RE-STYLE LOCK / INSPECTION PUZZLE MODAL
+       ========================================================= -->
+  <div id="puzzle-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="puzzle-title">
+    <div class="modal-panel modal-compact">
+      <div class="modal-header">
+        <div>
+          <p id="puzzle-subtitle" class="eyebrow-text">LOCK MECHANISM</p>
+          <h2 id="puzzle-title" class="modal-title">INSPECT</h2>
+        </div>
+        <button id="btn-close-puzzle" type="button" class="modal-close-btn" aria-label="Close puzzle">&times;</button>
+      </div>
+      <div id="puzzle-body" class="puzzle-body"></div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       CUSTOM CONFIRMATION MODAL (NO NATIVE alert/confirm)
+       ========================================================= -->
+  <div id="confirm-modal" class="modal-backdrop modal-top hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <div class="modal-panel modal-compact">
+      <h2 id="confirm-title" class="modal-title">CONFIRM ACTION</h2>
+      <div class="ornament-line ornament-short"></div>
+      <p id="confirm-message" class="confirm-copy"></p>
+      <div class="modal-footer confirm-footer">
+        <button id="btn-confirm-no" type="button" class="btn-secondary">CANCEL</button>
+        <button id="btn-confirm-yes" type="button" class="btn-danger">CONFIRM</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Transient Toasts -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- =========================================================
+       THREE.JS LOCAL-FIRST + CDN FALLBACK LOADER (file:// SAFE)
+       Classic non-module script loading prevents CORS errors.
+       ========================================================= -->
+  <script src="changelog.js"></script>
+  <script src="ui.js"></script>
+
+  <script>
+    (function loadThreeOfflineFirst() {
+      var localPath = "vendor/three.min.js";
+      var cdnFallbacks = [
+        "https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js",
+        "https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"
+      ];
+
+      function announce(loaded, source) {
+        window.PaleOrchardThreeStatus = { loaded: loaded, source: source };
+        try {
+          window.dispatchEvent(new CustomEvent("paleorchard:three-ready", {
+            detail: window.PaleOrchardThreeStatus
+          }));
+        } catch (err) {
+          /* Ignore older event environments */
+        }
+      }
+
+      function tryCdn(index) {
+        if (window.THREE) {
+          announce(true, "global");
+          return;
+        }
+        if (index >= cdnFallbacks.length) {
+          announce(false, "none");
+          return;
+        }
+        var script = document.createElement("script");
+        script.src = cdnFallbacks[index];
+        script.async = true;
+        script.onload = function () {
+          if (window.THREE) {
+            announce(true, cdnFallbacks[index]);
+          } else {
+            tryCdn(index + 1);
+          }
+        };
+        script.onerror = function () {
+          tryCdn(index + 1);
+        };
+        document.body.appendChild(script);
+      }
+
+      var localScript = document.createElement("script");
+      localScript.src = localPath;
+      localScript.async = true;
+      localScript.onload = function () {
+        if (window.THREE) {
+          announce(true, localPath);
+        } else {
+          tryCdn(0);
+        }
+      };
+      localScript.onerror = function () {
+        tryCdn(0);
+      };
+      document.body.appendChild(localScript);
+    })();
+  </script>
+
+  <!-- Future modular game files plug in below via classic <script> tags:
+       <script src="audio.js"></script>
+       <script src="world.js"></script>
+       <script src="puzzles.js"></script>
+       <script src="entities.js"></script>
+       <script src="engine.js"></script>
+  -->
+</body>
+</html>
