@@ -2,9 +2,6 @@
 
 > *A 40-minute 3D PS1-style psychological survival horror experience playable offline in any web browser.*
 
-![Version](https://shields.io)
-![Platform](https://shields.io)
-![License](https://shields.io)
 
 ---
 
