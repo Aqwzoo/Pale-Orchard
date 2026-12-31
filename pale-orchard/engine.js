@@ -877,7 +877,7 @@
     return { x: px, z: pz };
   }
 
-  function resolveCollisions(moveDX, moveDZ, dt) {
+function resolveCollisions(moveDX, moveDZ, dt) {
     var dist = Math.hypot(moveDX, moveDZ);
     var subSteps = Math.max(1, Math.ceil(dist / 0.12));
     var stepX = moveDX / subSteps;
@@ -888,564 +888,450 @@
     var pHeight = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
 
     for (var s = 0; s < subSteps; s++) {
-      px += stepX;
-      pz += stepZ;
-      for (var iter = 0; iter < 4; iter++) {
-        var res = resolveHorizontalSinglePass(px, pz, player.y, pHeight, PLAYER_RADIUS);
-        px = res.x;
-        pz = res.z;
+      var res = resolveHorizontalSinglePass(px + stepX, pz + stepZ, player.y, pHeight, PLAYER_RADIUS);
+      px = res.x;
+      pz = res.z;
+    }
+
+    var floorY = sampleFloorY(px, pz, player.y);
+
+    if (player.y > floorY + 0.02 || player.vy > 0) {
+      player.vy -= GRAVITY * dt;
+      player.y += player.vy * dt;
+      player.grounded = false;
+    }
+
+    if (player.y <= floorY) {
+      player.y = floorY;
+      player.vy = 0;
+      player.grounded = true;
+    } else if (player.grounded && (player.y - floorY) <= STEP_UP_MAX && player.vy <= 0) {
+      // Smoothly hug downward ramps and cabin stairs
+      player.y = lerp(player.y, floorY, clamp(dt * 18, 0, 1));
+      if (Math.abs(player.y - floorY) < 0.03) player.y = floorY;
+      player.vy = 0;
+    }
+
+    // Optional ceiling clamp for interiors / subterranean cellar
+    if (worldInstance && Array.isArray(worldInstance.ceilings)) {
+      for (var ci = 0; ci < worldInstance.ceilings.length; ci++) {
+        var ceil = worldInstance.ceilings[ci];
+        if (ceil.active === false) continue;
+        if (px >= ceil.minX && px <= ceil.maxX && pz >= ceil.minZ && pz <= ceil.maxZ) {
+          if (player.y < ceil.y && (player.y + pHeight) > ceil.y && player.y >= (ceil.minY !== undefined ? ceil.minY : ceil.y - 6)) {
+            player.y = ceil.y - pHeight;
+            if (player.vy > 0) player.vy = 0;
+          }
+        }
       }
+    }
+
+    // Safety recovery against NaN / out-of-world falls
+    if (!isFinite(px) || !isFinite(pz) || !isFinite(player.y) || player.y < -30) {
+      player.x = player.lastSafeX;
+      player.y = player.lastSafeY;
+      player.z = player.lastSafeZ;
+      player.vy = 0;
+      return;
     }
 
     player.x = px;
     player.z = pz;
-
-    // Ground & multi-story floor / subterranean ramp query
-    var floorInfo = worldInstance && worldInstance.getFloorAt
-      ? worldInstance.getFloorAt(player.x, player.z, player.y, STEP_UP_MAX)
-      : { y: 0, surface: "mud" };
-
-    player.surface = floorInfo.surface || "mud";
-
-    // Gravity & smooth ramp/stair hugging
-    if (player.y > floorInfo.y + 0.05) {
-      player.vy -= GRAVITY * dt;
-      player.y += player.vy * dt;
-      if (player.y <= floorInfo.y) {
-        player.y = floorInfo.y;
-        player.vy = 0;
-        player.grounded = true;
-      } else {
-        player.grounded = false;
-      }
-    } else {
-      player.y = floorInfo.y;
-      player.vy = 0;
-      player.grounded = true;
-    }
-
-    // Ceiling clamp inside cabin & subterranean cellar tunnels
-    if (worldInstance && worldInstance.getCeilingAt) {
-      var ceilY = worldInstance.getCeilingAt(player.x, player.z, player.y);
-      if (ceilY !== null && player.y + pHeight > ceilY) {
-        player.y = Math.min(player.y, ceilY - pHeight);
-      }
-    }
-
-    // Failsafe NaN/out-of-world guard
-    if (!isFinite(player.x) || !isFinite(player.y) || !isFinite(player.z) || player.y < -7.5) {
-      player.x = player.lastSafeX;
-      player.y = player.lastSafeY;
-      player.z = player.lastSafeZ;
-      player.vx = 0;
-      player.vy = 0;
-      player.vz = 0;
-    } else if (player.grounded) {
-      player.lastSafeX = player.x;
+    if (player.grounded) {
+      player.lastSafeX = px;
       player.lastSafeY = player.y;
-      player.lastSafeZ = player.z;
+      player.lastSafeZ = pz;
     }
   }
 
   /* ========================================================================
-     INTERACTION, DRAGGING & SKILL CHECK SYSTEM
+     MULTI-FLOOR / RAMP / TERRAIN HEIGHT SAMPLING
      ======================================================================== */
-  var raycaster = null;
-  var centerNdc = null;
+  var engineFlags = {};
+  var footstepTimer = 0;
+  var inputsBound = false;
+  var touchState = { moveX: 0, moveY: 0, sprint: false };
+  var tmpCamPos = null;
+  var tmpCamDir = null;
+  var tmpTgtPos = null;
 
-  function updateFocusTarget() {
-    if (!worldInstance || !gameCamera) return;
-    if (player.draggingObj) {
-      var du = ui();
-      if (du) du.setInteractionPrompt("Dragging " + player.draggingObj.label, "drag", du.isTouchActive() ? "RELEASE" : "RELEASE LMB");
-      return;
+  function sampleFloorY(px, pz, py) {
+    var terrainY = 0;
+    if (worldInstance && typeof worldInstance.getTerrainY === "function") {
+      terrainY = worldInstance.getTerrainY(px, pz);
+      if (!isFinite(terrainY)) terrainY = 0;
     }
 
-    if (!raycaster) {
-      raycaster = new window.THREE.Raycaster();
-      centerNdc = new window.THREE.Vector2(0, 0);
+    if (worldInstance && typeof worldInstance.getFloorHeight === "function") {
+      var fh = worldInstance.getFloorHeight(px, py, pz);
+      if (typeof fh === "number" && isFinite(fh)) return fh;
     }
+
+    var bestY = -Infinity;
+
+    // Check explicit ramps if world.js provides them
+    if (worldInstance && Array.isArray(worldInstance.ramps)) {
+      for (var ri = 0; ri < worldInstance.ramps.length; ri++) {
+        var r = worldInstance.ramps[ri];
+        if (r.active === false) continue;
+        if (px >= r.minX && px <= r.maxX && pz >= r.minZ && pz <= r.maxZ) {
+          var t = r.axis === "x"
+            ? clamp((px - r.minX) / Math.max(0.001, r.maxX - r.minX), 0, 1)
+            : clamp((pz - r.minZ) / Math.max(0.001, r.maxZ - r.minZ), 0, 1);
+          var ry = lerp(r.y0, r.y1, t);
+          if (ry <= py + STEP_UP_MAX && ry > bestY) bestY = ry;
+        }
+      }
+    }
+
+    // Check explicit flat floors if world.js provides them
+    if (worldInstance && Array.isArray(worldInstance.floors)) {
+      for (var fi = 0; fi < worldInstance.floors.length; fi++) {
+        var f = worldInstance.floors[fi];
+        if (f.active === false) continue;
+        if (px >= f.minX && px <= f.maxX && pz >= f.minZ && pz <= f.maxZ) {
+          if (f.y <= py + STEP_UP_MAX && f.y > bestY) bestY = f.y;
+        }
+      }
+    }
+
+    // Check walkable AABB colliders (porch, cabin floors, stairs, bridge)
+    if (worldInstance && Array.isArray(worldInstance.colliders)) {
+      for (var ci = 0; ci < worldInstance.colliders.length; ci++) {
+        var c = worldInstance.colliders[ci];
+        if (c.active === false || c.type !== "aabb" || !c.walkable) continue;
+        if (px >= c.minX - 0.1 && px <= c.maxX + 0.1 && pz >= c.minZ - 0.1 && pz <= c.maxZ + 0.1) {
+          if (c.maxY <= py + STEP_UP_MAX && c.maxY > bestY) bestY = c.maxY;
+        }
+      }
+    }
+
+    // Keep player on underground cellar floor instead of popping above terrain
+    if (bestY > -Infinity && (py < terrainY - 1.2 || bestY >= terrainY - 0.2)) {
+      return bestY;
+    }
+    return bestY > terrainY ? bestY : terrainY;
+  }
+
+  /* ========================================================================
+     INTERACTION & TACTILE DRAG SYSTEM
+     ======================================================================== */
+  function findFocusedTarget() {
+    if (!worldInstance || !gameCamera || !window.THREE) {
+      player.focusedInteractable = null;
+      return null;
+    }
+    if (!tmpCamPos) {
+      tmpCamPos = new window.THREE.Vector3();
+      tmpCamDir = new window.THREE.Vector3();
+      tmpTgtPos = new window.THREE.Vector3();
+    }
+
+    gameCamera.getWorldPosition(tmpCamPos);
+    gameCamera.getWorldDirection(tmpCamDir);
 
     var best = null;
-    var bestDist = 4.2;
-    var forward = new window.THREE.Vector3(0, 0, -1).applyQuaternion(gameCamera.quaternion);
-    var camPos = gameCamera.position;
+    var bestScore = -Infinity;
+    var lists = [];
+    if (Array.isArray(worldInstance.interactables)) lists.push(worldInstance.interactables);
+    if (Array.isArray(worldInstance.draggables)) lists.push(worldInstance.draggables);
 
-    // Combine interactables & draggables with fast cone+distance check
-    var pools = (worldInstance.interactables || []).concat(worldInstance.draggables || []);
-    for (var i = 0; i < pools.length; i++) {
-      var item = pools[i];
-      if (!item || item.completed || !item.mesh || !item.mesh.visible) continue;
-      if (typeof item.isAvailable === "function" && !item.isAvailable()) continue;
+    for (var li = 0; li < lists.length; li++) {
+      var list = lists[li];
+      for (var i = 0; i < list.length; i++) {
+        var it = list[i];
+        if (!it || !it.mesh || it.mesh.visible === false || it.completed) continue;
+        if (typeof it.isAvailable === "function" && !it.isAvailable()) continue;
 
-      var targetPos = new window.THREE.Vector3();
-      item.mesh.getWorldPosition(targetPos);
-      if (item.aimOffsetY) targetPos.y += item.aimOffsetY;
+        it.mesh.getWorldPosition(tmpTgtPos);
+        var dx = tmpTgtPos.x - tmpCamPos.x;
+        var dy = tmpTgtPos.y - tmpCamPos.y;
+        var dz = tmpTgtPos.z - tmpCamPos.z;
+        var dist = Math.hypot(dx, dy, dz);
+        var maxRange = it.range || 3.6;
+        if (dist > maxRange) continue;
 
-      var toObj = targetPos.sub(camPos);
-      var dist = toObj.length();
-      var maxDist = item.range || 3.8;
-      if (dist > maxDist || dist < 0.05) continue;
+        var dot = (dx * tmpCamDir.x + dy * tmpCamDir.y + dz * tmpCamDir.z) / Math.max(dist, 0.001);
+        if (dot < 0.5 && !(dist < 1.5 && dot > 0.12)) continue;
 
-      var dot = toObj.normalize().dot(forward);
-      if (dot < 0.8) continue;
-
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = item;
+        var score = dot * 2.0 - dist * 0.25;
+        if (score > bestScore) {
+          bestScore = score;
+          best = it;
+        }
       }
     }
 
     player.focusedInteractable = best;
-    var u = ui();
-    if (!u) return;
-    if (!best) {
-      u.setInteractionPrompt("", null);
-    } else if (best.kind === "draggable") {
-      u.setInteractionPrompt(best.prompt || ("Drag " + best.label), "draggable", u.isTouchActive() ? "DRAG" : "HOLD LMB");
-    } else {
-      u.setInteractionPrompt(best.prompt || best.label || "Inspect", "interact", u.isTouchActive() ? "TAP" : "E");
-    }
+    return best;
   }
 
-  function startDragFocused() {
-    if (player.draggingObj) return;
-    var target = player.focusedInteractable;
-    if (!target || target.kind !== "draggable") return;
-    player.draggingObj = target;
-    player.dragDistance = clamp(
-      Math.hypot(target.mesh.position.x - player.x, target.mesh.position.z - player.z),
-      1.6,
-      2.6
-    );
-    if (sfx()) {
-      if (target.dragMaterial === "fuel") {
-        sfx().playFuelSlosh(0.8);
-        sfx().startDragScrape("metal");
-      } else {
-        sfx().startDragScrape(target.dragMaterial || "stone");
-      }
+  function startDrag(obj) {
+    if (!obj || !obj.mesh || obj.completed) return;
+    player.draggingObj = obj;
+    var dist = Math.hypot(obj.mesh.position.x - player.x, obj.mesh.position.z - player.z);
+    player.dragDistance = clamp(dist, 1.45, 2.85);
+    if (sfx() && typeof sfx().setDragAudio === "function") {
+      sfx().setDragAudio(true, obj.dragMaterial || "stone");
     }
   }
 
   function releaseDrag() {
     if (!player.draggingObj) return;
-    var obj = player.draggingObj;
     player.draggingObj = null;
-    if (sfx()) sfx().stopDragScrape();
-
-    if (typeof obj.onDrop === "function") {
-      obj.onDrop(obj, worldInstance, window.PaleOrchardEngine);
+    if (sfx() && typeof sfx().setDragAudio === "function") {
+      sfx().setDragAudio(false);
     }
   }
 
   function updateDraggedObject(dt) {
-    if (!player.draggingObj || !gameCamera) return;
-    var obj = player.draggingObj;
-    var flatDir = new window.THREE.Vector3(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
-    var tx = clamp(player.x + flatDir.x * player.dragDistance, -VALLEY_HALF_BOUND + 1, VALLEY_HALF_BOUND - 1);
-    var tz = clamp(player.z + flatDir.z * player.dragDistance, -VALLEY_HALF_BOUND + 1, VALLEY_HALF_BOUND - 1);
-
-    // Constrain to optional allowed bounds (e.g. porch, greenhouse floor)
-    if (obj.bounds) {
-      tx = clamp(tx, obj.bounds.minX, obj.bounds.maxX);
-      tz = clamp(tz, obj.bounds.minZ, obj.bounds.maxZ);
+    var dObj = player.draggingObj;
+    if (!dObj) return;
+    if (!dObj.mesh || dObj.completed) {
+      releaseDrag();
+      return;
     }
 
-    var oldX = obj.mesh.position.x;
-    var oldZ = obj.mesh.position.z;
-    var nx = lerp(oldX, tx, Math.min(1, dt * 8.5));
-    var nz = lerp(oldZ, tz, Math.min(1, dt * 8.5));
+    var fx = -Math.sin(player.yaw);
+    var fz = -Math.cos(player.yaw);
+    var tx = player.x + fx * player.dragDistance;
+    var tz = player.z + fz * player.dragDistance;
 
-    var floorInfo = worldInstance && worldInstance.getFloorAt
-      ? worldInstance.getFloorAt(nx, nz, obj.mesh.position.y, 1.0)
-      : { y: 0 };
-
-    obj.mesh.position.set(nx, floorInfo.y + (obj.baseOffsetY || 0), nz);
-    if (obj.collider) {
-      obj.collider.x = nx;
-      obj.collider.z = nz;
-      if (obj.collider.type === "aabb") {
-        var hw = obj.halfW || 0.45;
-        var hd = obj.halfD || 0.45;
-        obj.collider.minX = nx - hw;
-        obj.collider.maxX = nx + hw;
-        obj.collider.minZ = nz - hd;
-        obj.collider.maxZ = nz + hd;
-      }
+    if (dObj.bounds) {
+      tx = clamp(tx, dObj.bounds.minX, dObj.bounds.maxX);
+      tz = clamp(tz, dObj.bounds.minZ, dObj.bounds.maxZ);
     }
 
-    var speed = Math.hypot(nx - oldX, nz - oldZ) / Math.max(dt, 0.001);
-    if (sfx()) sfx().updateDragScrape(clamp(speed / 2.2, 0, 1));
-    if (typeof obj.onMove === "function") {
-      obj.onMove(obj, worldInstance, window.PaleOrchardEngine);
+    var pull = clamp(dt * 5.2, 0, 1);
+    var nx = lerp(dObj.mesh.position.x, tx, pull);
+    var nz = lerp(dObj.mesh.position.z, tz, pull);
+    var ny = sampleFloorY(nx, nz, player.y) + (dObj.baseOffsetY !== undefined ? dObj.baseOffsetY : 0.16);
+
+    dObj.mesh.position.set(nx, ny, nz);
+
+    if (Math.hypot(nx - player.x, nz - player.z) > 5.0) {
+      releaseDrag();
+      return;
+    }
+    if (typeof dObj.onMove === "function") {
+      dObj.onMove(dObj);
     }
   }
 
-  function triggerInteract() {
-    if (activeSkillCheck) {
-      attemptSkillCheck();
-      return;
-    }
-    var target = player.focusedInteractable;
+  function interactWithFocused() {
+    if (gamePaused || !gameRunning) return;
+    var target = player.focusedInteractable || findFocusedTarget();
     if (!target) return;
     if (target.kind === "draggable") {
-      if (ui()) ui().showToast("Hold Left Click (or DRAG) to haul " + target.label + ".");
+      if (player.draggingObj === target) releaseDrag();
+      else startDrag(target);
       return;
     }
     if (typeof target.onInteract === "function") {
-      target.onInteract(target, worldInstance, window.PaleOrchardEngine);
-    }
-  }
-
-  function startSkillCheck(config) {
-    if (activeSkillCheck) return;
-    var targetStart = 120 + Math.random() * 145;
-    var targetSize = (config && config.targetSize) || 54;
-    activeSkillCheck = {
-      angle: 0,
-      speed: (config && config.speed) || 215, // deg/sec
-      targetStart: targetStart,
-      targetSize: targetSize,
-      lastTickBucket: -1,
-      feedback: (config && config.label) || "STEADY YOUR BREATH",
-      onSuccess: config && config.onSuccess,
-      onFail: config && config.onFail
-    };
-    if (ui()) {
-      ui().setSkillCheckUI({
-        visible: true,
-        angle: 0,
-        targetStart: targetStart,
-        targetSize: targetSize,
-        feedback: activeSkillCheck.feedback
-      });
-    }
-  }
-
-  function attemptSkillCheck() {
-    if (!activeSkillCheck) return;
-    var sc = activeSkillCheck;
-    var a = sc.angle % 360;
-    var hit = a >= sc.targetStart && a <= sc.targetStart + sc.targetSize;
-    activeSkillCheck = null;
-
-    if (ui()) ui().setSkillCheckUI({ visible: false });
-    if (hit) {
-      if (sfx()) sfx().playSkillCheckSuccess();
-      if (ui()) ui().showToast("Lock yielded quietly.");
-      if (typeof sc.onSuccess === "function") sc.onSuccess();
-    } else {
-      if (sfx()) sfx().playSkillCheckFail();
-      player.composure = Math.max(0, player.composure - 12);
-      if (ui()) ui().showToast("The snap echoed through the trees!", "error");
-      if (typeof sc.onFail === "function") sc.onFail();
-    }
-  }
-
-  function updateSkillCheck(dt) {
-    if (!activeSkillCheck) return;
-    var sc = activeSkillCheck;
-    sc.angle += sc.speed * dt;
-    var bucket = Math.floor(sc.angle / 60);
-    if (bucket !== sc.lastTickBucket) {
-      sc.lastTickBucket = bucket;
-      if (sfx()) sfx().playSkillCheckTick(clamp(sc.angle / 360, 0, 1));
-    }
-    if (ui()) {
-      ui().setSkillCheckUI({
-        visible: true,
-        angle: sc.angle % 360,
-        targetStart: sc.targetStart,
-        targetSize: sc.targetSize,
-        feedback: sc.feedback
-      });
-    }
-    if (sc.angle >= 360) {
-      attemptSkillCheck(); // timed out = missed
+      target.onInteract(target);
     }
   }
 
   /* ========================================================================
-     FLOATING RIGHT VIRTUAL THUMBSTICK (ENHANCES ui.js TOUCH LOOK)
+     PLAYER, LANTERN & ATMOSPHERE SIMULATION
      ======================================================================== */
-  var rightStickEl = null;
-  var rightStickKnob = null;
-  var rightStickActive = false;
-  var rightStickOriginX = 0;
-  var rightStickOriginY = 0;
-
-  function setupRightTouchStickVisual() {
-    var lookZone = document.getElementById("touch-look-zone");
-    if (!lookZone || rightStickEl) return;
-
-    rightStickEl = document.createElement("div");
-    rightStickEl.style.cssText = [
-      "position:fixed",
-      "width:96px",
-      "height:96px",
-      "margin:-48px 0 0 -48px",
-      "border-radius:50%",
-      "background:rgba(8,10,14,0.28)",
-      "border:1px solid rgba(232,226,213,0.28)",
-      "pointer-events:none",
-      "display:none",
-      "align-items:center",
-      "justify-content:center",
-      "z-index:26"
-    ].join(";");
-    rightStickKnob = document.createElement("div");
-    rightStickKnob.style.cssText = [
-      "width:38px",
-      "height:38px",
-      "border-radius:50%",
-      "background:rgba(184,157,104,0.4)",
-      "border:1px solid rgba(244,240,231,0.85)",
-      "transform:translate3d(0,0,0)"
-    ].join(";");
-    rightStickEl.appendChild(rightStickKnob);
-    document.body.appendChild(rightStickEl);
-
-    lookZone.addEventListener("touchstart", function (e) {
-      var t = e.changedTouches[0];
-      if (!t || rightStickActive) return;
-      rightStickActive = true;
-      rightStickOriginX = t.clientX;
-      rightStickOriginY = t.clientY;
-      rightStickEl.style.left = t.clientX + "px";
-      rightStickEl.style.top = t.clientY + "px";
-      rightStickEl.style.display = "flex";
-      rightStickKnob.style.transform = "translate3d(0,0,0)";
-    }, { passive: true });
-
-    lookZone.addEventListener("touchmove", function (e) {
-      if (!rightStickActive) return;
-      var t = e.changedTouches[0];
-      if (!t) return;
-      var dx = t.clientX - rightStickOriginX;
-      var dy = t.clientY - rightStickOriginY;
-      var dist = Math.hypot(dx, dy);
-      var maxR = 34;
-      if (dist > maxR) {
-        dx = (dx / dist) * maxR;
-        dy = (dy / dist) * maxR;
-      }
-      rightStickKnob.style.transform = "translate3d(" + dx.toFixed(1) + "px," + dy.toFixed(1) + "px,0)";
-    }, { passive: true });
-
-    function hideRightStick() {
-      rightStickActive = false;
-      if (rightStickEl) rightStickEl.style.display = "none";
+  function toggleLantern() {
+    if (!gameRunning || gamePaused) return;
+    if (player.lanternOn) {
+      player.lanternOn = false;
+      if (sfx() && typeof sfx().playLanternSpark === "function") sfx().playLanternSpark(false);
+    } else if (player.oil > 0.1) {
+      player.lanternOn = true;
+      if (sfx() && typeof sfx().playLanternSpark === "function") sfx().playLanternSpark(true);
+    } else if (ui() && typeof ui().showToast === "function") {
+      ui().showToast("Your lantern oil is empty.", "error");
     }
-    lookZone.addEventListener("touchend", hideRightStick, { passive: true });
-    lookZone.addEventListener("touchcancel", hideRightStick, { passive: true });
   }
 
-  /* ========================================================================
-     FIXED-TIMESTEP SIMULATION TICK (60Hz)
-     ======================================================================== */
-  function fixedStep(dt) {
-    simTime += dt;
-    var u = ui();
-    var touch = u && u.getTouchState ? u.getTouchState() : { moveX: 0, moveY: 0, sprinting: false, crouched: false, dragging: false };
+  function toggleCrouch() {
+    if (!gameRunning || gamePaused) return;
+    player.crouched = !player.crouched;
+  }
 
-    // Apply touch drag look delta smoothly
-    if (u && u.consumeTouchLook) {
-      var lk = u.consumeTouchLook();
-      if (lk.dx || lk.dy) {
-        var sens = Number(currentSettings.sensitivity) || 1.0;
-        var inv = currentSettings.invertY ? -1 : 1;
-        player.yaw -= lk.dx * 0.0046 * sens;
-        player.pitch = clamp(player.pitch - lk.dy * 0.004 * sens * inv, -1.32, 1.32);
-      }
-    }
-
-    // Input axes (WASD + Arrow keys + left virtual thumbstick)
-    var inX = (keys.d ? 1 : 0) - (keys.a ? 1 : 0) + (touch.moveX || 0);
-    var inZ = (keys.s ? 1 : 0) - (keys.w ? 1 : 0) + (touch.moveY || 0);
-    var mag = Math.hypot(inX, inZ);
-    var fullTiltSprint = u && u.isTouchActive && u.isTouchActive() && Math.hypot(touch.moveX || 0, touch.moveY || 0) > 0.9;
-    if (mag > 1) {
-      inX /= mag;
-      inZ /= mag;
-    }
-
-    // Stamina & movement speed
-    var wantsSprint = (keys.shift || touch.sprinting || fullTiltSprint) && !player.crouched && !player.draggingObj && mag > 0.25;
-    if (wantsSprint && player.stamina > 2) {
-      player.sprinting = true;
-      player.stamina = Math.max(0, player.stamina - dt * 21);
-    } else {
-      player.sprinting = false;
-      player.stamina = Math.min(100, player.stamina + dt * (mag > 0.1 ? 9 : 17));
-    }
-
-    var moveSpeed = player.draggingObj
-      ? DRAG_SPEED
-      : (player.crouched ? CROUCH_SPEED : (player.sprinting ? SPRINT_SPEED : WALK_SPEED));
-
-    // Local camera-yaw basis on XZ plane
-    var forwardX = -Math.sin(player.yaw);
-    var forwardZ = -Math.cos(player.yaw);
-    var rightX = Math.cos(player.yaw);
-    var rightZ = -Math.sin(player.yaw);
-
-    var targetVX = (rightX * inX - forwardX * inZ) * moveSpeed;
-    var targetVZ = (rightZ * inX - forwardZ * inZ) * moveSpeed;
-    var accel = player.grounded ? 14 : 6;
-    player.vx = lerp(player.vx, targetVX, Math.min(1, dt * accel));
-    player.vz = lerp(player.vz, targetVZ, Math.min(1, dt * accel));
-
-    resolveCollisions(player.vx * dt, player.vz * dt, dt);
-    updateDraggedObject(dt);
-
-    // Smooth camera height & subtle head bob
-    var targetEye = player.crouched ? EYE_OFFSET_CROUCH : EYE_OFFSET_STAND;
-    player.eyeY = lerp(player.eyeY, targetEye, Math.min(1, dt * 10));
-    var hSpeed = Math.hypot(player.vx, player.vz);
-    if (hSpeed > 0.3 && player.grounded) {
-      player.headBobPhase += dt * (player.sprinting ? 11.2 : (player.crouched ? 5.6 : 7.8));
-    }
-    var bobY = hSpeed > 0.3 ? Math.sin(player.headBobPhase) * (player.sprinting ? 0.06 : 0.032) : 0;
-    var bobX = hSpeed > 0.3 ? Math.cos(player.headBobPhase * 0.5) * 0.02 : 0;
-
-    gameCamera.position.set(player.x, player.y + player.eyeY + bobY, player.z);
-    var euler = new window.THREE.Euler(player.pitch, player.yaw, 0, "YXZ");
-    gameCamera.quaternion.setFromEuler(euler);
-
-    // Keep sky dome & shadow frustum centered on player
-    if (gameSky) gameSky.mesh.position.set(player.x, 0, player.z);
-    if (gameMoonLight) {
-      gameMoonLight.position.set(player.x - 36, 62, player.z - 48);
-      gameMoonLight.target.position.set(player.x, player.y, player.z);
-      gameMoonLight.target.updateMatrixWorld();
-    }
-
-    // Lantern fuel consumption & organic flame flicker
-    if (player.lanternOn && player.oil > 0) {
-      player.oil = Math.max(0, player.oil - dt * 0.14); // ~12 min continuous per full tank, refill flasks scattered
-      if (player.oil <= 0) {
+  function updateLantern(dt) {
+    if (player.lanternOn) {
+      player.oil = Math.max(0, player.oil - dt * 0.42);
+      if (player.oil <= 0.01) {
+        player.oil = 0;
         player.lanternOn = false;
-        if (sfx()) sfx().playLanternSpark(false);
-        if (u) u.showToast("The oil lantern sputtered dry.", "error");
+        if (sfx() && typeof sfx().playLanternSpark === "function") sfx().playLanternSpark(false);
       }
     }
 
     var flicker = 1.0;
-    if (player.lanternOn && player.oil > 0) {
-      var lowBoost = player.oil < 15 ? Math.sin(simTime * 27) * 0.25 : 0;
-      flicker = clamp(0.92 + Math.sin(simTime * 9.3) * 0.06 + Math.sin(simTime * 21.7) * 0.035 + lowBoost, 0.35, 1.15);
-      lanternPoint.intensity = 2.35 * flicker;
-      lanternSpot.intensity = 2.9 * flicker;
-      lanternFlameMesh.visible = true;
-      lanternFlameMesh.scale.setScalar(0.85 + flicker * 0.25);
+    if (player.lanternOn) {
+      var lowBoost = player.oil < 18 ? 0.25 : 0.06;
+      flicker = 0.94 + Math.sin(simTime * 13.7) * lowBoost + Math.sin(simTime * 29.3) * 0.03;
     } else {
-      lanternPoint.intensity = 0;
-      lanternSpot.intensity = 0;
-      lanternFlameMesh.visible = false;
+      flicker = 0;
     }
 
-    // Subtle hand sway for lantern model
-    lanternGroup.position.set(
-      0.31 + bobX * 0.75 + Math.sin(simTime * 1.4) * 0.008,
-      -0.28 + bobY * 0.65 + Math.cos(simTime * 1.8) * 0.008,
-      -0.46
-    );
-    lanternGroup.rotation.z = -bobX * 1.1;
+    if (lanternPoint) lanternPoint.intensity = 2.35 * flicker;
+    if (lanternSpot) lanternSpot.intensity = 2.8 * flicker;
+    if (lanternFlameMesh) lanternFlameMesh.visible = player.lanternOn;
 
-    // Storm lightning cycle
+    if (lanternGroup) {
+      var bob = Math.sin(player.headBobPhase) * 0.015;
+      var crouchDrop = player.crouched ? -0.05 : 0;
+      lanternGroup.position.set(
+        0.32 + Math.cos(player.headBobPhase * 0.5) * 0.012,
+        -0.28 + bob + crouchDrop,
+        -0.46
+      );
+      lanternGroup.rotation.z = Math.cos(player.headBobPhase * 0.5) * 0.04;
+    }
+  }
+
+  function updatePlayer(dt) {
+    var moveForward = (keys.w ? 1 : 0) - (keys.s ? 1 : 0) + touchState.moveY;
+    var moveRight = (keys.d ? 1 : 0) - (keys.a ? 1 : 0) + touchState.moveX;
+    var inputLen = Math.hypot(moveForward, moveRight);
+    if (inputLen > 1) {
+      moveForward /= inputLen;
+      moveRight /= inputLen;
+      inputLen = 1;
+    }
+
+    var wantsSprint = (keys.shift || touchState.sprint) && moveForward > 0.15 && !player.crouched && !player.draggingObj;
+    if (wantsSprint && player.stamina > 2) {
+      player.sprinting = true;
+      player.stamina = Math.max(0, player.stamina - dt * 22);
+    } else {
+      player.sprinting = false;
+      player.stamina = Math.min(100, player.stamina + dt * 13);
+    }
+
+    var speed = WALK_SPEED;
+    if (player.draggingObj) speed = DRAG_SPEED;
+    else if (player.crouched) speed = CROUCH_SPEED;
+    else if (player.sprinting) speed = SPRINT_SPEED;
+
+    var fx = -Math.sin(player.yaw);
+    var fz = -Math.cos(player.yaw);
+    var rx = Math.cos(player.yaw);
+    var rz = -Math.sin(player.yaw);
+
+    player.vx = (fx * moveForward + rx * moveRight) * speed;
+    player.vz = (fz * moveForward + rz * moveRight) * speed;
+
+    resolveCollisions(player.vx * dt, player.vz * dt, dt);
+
+    // Smooth crouch height & eye offset
+    var targetH = player.crouched ? CROUCH_HEIGHT : STAND_HEIGHT;
+    var targetEye = player.crouched ? EYE_OFFSET_CROUCH : EYE_OFFSET_STAND;
+    player.height = lerp(player.height, targetH, clamp(dt * 12, 0, 1));
+    player.eyeY = lerp(player.eyeY, targetEye, clamp(dt * 12, 0, 1));
+
+    // Surface & tall grass stealth detection
+    if (worldInstance && typeof worldInstance.getSurfaceType === "function") {
+      player.surface = worldInstance.getSurfaceType(player.x, player.z) || "mud";
+    }
+    if (worldInstance && typeof worldInstance.isInGrass === "function") {
+      player.inGrass = !!worldInstance.isInGrass(player.x, player.z);
+    } else {
+      player.inGrass = false;
+    }
+
+    // Head bob + footsteps
+    var horizSpeed = Math.hypot(player.vx, player.vz);
+    var bobY = 0;
+    if (inputLen > 0.05 && player.grounded) {
+      player.headBobPhase += dt * (player.sprinting ? 12.5 : (player.crouched ? 5.8 : 8.5));
+      bobY = Math.sin(player.headBobPhase) * (player.sprinting ? 0.06 : 0.032);
+      footstepTimer -= dt;
+      if (footstepTimer <= 0) {
+        footstepTimer = player.sprinting ? 0.32 : (player.crouched ? 0.62 : 0.46);
+        if (sfx() && typeof sfx().playFootstep === "function") {
+          sfx().playFootstep(player.surface, player.sprinting, player.crouched);
+        }
+      }
+    } else {
+      bobY = Math.sin(simTime * 1.4) * 0.008;
+    }
+
+    if (gameCamera) {
+      gameCamera.position.set(player.x, player.y + player.eyeY + bobY, player.z);
+      gameCamera.rotation.order = "YXZ";
+      gameCamera.rotation.set(player.pitch, player.yaw, 0);
+    }
+
+    if (gameMoonLight) {
+      gameMoonLight.position.set(player.x - 36, player.y + 58, player.z - 46);
+      gameMoonLight.target.position.set(player.x, player.y, player.z);
+      gameMoonLight.target.updateMatrixWorld();
+    }
+
+    updateDraggedObject(dt);
+    findFocusedTarget();
+  }
+
+  function updateAtmosphere(dt) {
     nextLightning -= dt;
     if (nextLightning <= 0) {
       lightningFlash = 0.85 + Math.random() * 0.3;
-      nextLightning = 10.5 + Math.random() * 14.0;
-      if (sfx()) sfx().triggerThunder(0.7, 0.45 + Math.random() * 0.6);
+      nextLightning = 11.0 + Math.random() * 14.0;
+      if (sfx() && sfx().isUnlocked && sfx().isUnlocked()) {
+        sfx().triggerThunder(0.55, 0.55);
+      }
     } else {
-      lightningFlash = Math.max(0, lightningFlash - dt * 2.1);
+      lightningFlash = Math.max(0, lightningFlash - dt * 2.4);
     }
 
-    var inUnderground = player.y < -1.5;
     if (gameSky) {
       gameSky.uniforms.uTime.value = simTime;
-      gameSky.uniforms.uFlash.value = inUnderground ? 0 : lightningFlash;
+      gameSky.uniforms.uFlash.value = lightningFlash;
     }
     if (gameMoonLight) {
-      gameMoonLight.intensity = inUnderground ? 0.08 : (0.64 + lightningFlash * 2.8);
+      gameMoonLight.intensity = 0.68 + lightningFlash * 2.6;
     }
-    if (gameHemi) {
-      gameHemi.intensity = inUnderground ? 0.24 : (0.72 + lightningFlash * 0.55);
-    }
-    if (gameScene && gameScene.fog) {
-      gameScene.fog.density = inUnderground ? 0.068 : 0.028;
-    }
-
-    // Dynamic sector tracking & ambient dread from nearest wicker effigy
-    player.inGrass = worldInstance && worldInstance.isInTallGrass
-      ? worldInstance.isInTallGrass(player.x, player.z)
-      : false;
-
-    var nearestEffigyDist = 999;
-    if (worldInstance && worldInstance.effigies) {
-      for (var ei = 0; ei < worldInstance.effigies.length; ei++) {
-        var ef = worldInstance.effigies[ei];
-        var d = Math.hypot(ef.position.x - player.x, ef.position.z - player.z);
-        if (d < nearestEffigyDist) nearestEffigyDist = d;
-      }
-    }
-    var prox = clamp(1 - nearestEffigyDist / 26, 0, 1);
-    if (player.crouched && !player.lanternOn) prox *= 0.65;
-    var stressTarget = clamp((player.lanternOn ? 0.0 : 0.14) + prox * 0.72, 0, 1);
-    player.composure = lerp(player.composure, 100 - stressTarget * 62, dt * 0.45);
-
-    if (sfx()) {
-      sfx().updatePlayerMotion({
-        speed: hSpeed,
-        maxSpeed: SPRINT_SPEED,
-        surface: player.surface,
-        crouched: player.crouched,
-        sprinting: player.sprinting,
-        inGrass: player.inGrass
-      });
-      sfx().setThreatState({
-        proximity: prox * 0.85,
-        stress: clamp((100 - player.composure) / 100, 0, 1),
-        effigyVisible: nearestEffigyDist < 16
-      });
-      sfx().update(dt);
-    }
-
     if (worldInstance && typeof worldInstance.update === "function") {
-      worldInstance.update(dt, simTime, player, lightningFlash);
+      worldInstance.update(dt, simTime, player);
     }
 
-    updateFocusTarget();
-    updateSkillCheck(dt);
-
-    // Push live HUD metrics
-    if (u) {
+    var u = ui();
+    if (u && typeof u.updateHud === "function") {
+      var focused = player.draggingObj || player.focusedInteractable;
       u.updateHud({
         oil: player.oil,
-        composure: player.composure,
         stamina: player.stamina,
-        crouched: player.crouched,
+        composure: player.composure,
         lanternOn: player.lanternOn,
-        lightning: inUnderground ? 0 : lightningFlash * 0.42
+        crouched: player.crouched,
+        inGrass: player.inGrass,
+        lightning: lightningFlash * 0.45,
+        prompt: focused ? (focused.prompt || focused.label || "Interact") : "",
+        promptLabel: focused ? (focused.label || "") : "",
+        dragging: !!player.draggingObj
       });
     }
   }
 
-  function gameLoop(ts) {
+  function fixedUpdate(dt) {
+    simTime += dt;
+    updatePlayer(dt);
+    updateLantern(dt);
+    updateAtmosphere(dt);
+  }
+
+  function stepGame(ts) {
     if (!gameRunning) return;
     if (!gameLastTs) gameLastTs = ts;
-    var frameDt = Math.min(0.05, (ts - gameLastTs) / 1000);
+    var rawDt = Math.min(0.05, (ts - gameLastTs) / 1000);
     gameLastTs = ts;
 
-    var modalBlocking = ui() && ui().isModalOpen && ui().isModalOpen();
-    if (!gamePaused && !modalBlocking) {
-      accumulator += frameDt;
-      var maxTicks = 4;
-      while (accumulator >= FIXED_DT && maxTicks-- > 0) {
-        fixedStep(FIXED_DT);
+    var modalOpen = ui() && typeof ui().isModalOpen === "function" && ui().isModalOpen();
+    if (!gamePaused && !modalOpen) {
+      accumulator += rawDt;
+      var steps = 0;
+      while (accumulator >= FIXED_DT && steps < 4) {
+        fixedUpdate(FIXED_DT);
         accumulator -= FIXED_DT;
+        steps++;
       }
     }
 
@@ -1453,119 +1339,114 @@
       renderer.render(gameScene, gameCamera);
     }
 
-    gameRafId = window.requestAnimationFrame(gameLoop);
+    gameRafId = window.requestAnimationFrame(stepGame);
   }
 
   /* ========================================================================
-     INPUT EVENT HANDLERS
+     INPUT HANDLING (KEYBOARD, MOUSE / POINTER LOCK, TOUCH EVENTS)
      ======================================================================== */
-  function toggleLantern() {
-    if (!player.lanternOn && player.oil <= 0.1) {
-      if (ui()) ui().showToast("No lantern oil remaining. Find a refill flask.", "error");
-      return;
-    }
-    player.lanternOn = !player.lanternOn;
-    if (sfx()) sfx().playLanternSpark(player.lanternOn);
+  function clearKeys() {
+    keys.w = false;
+    keys.a = false;
+    keys.s = false;
+    keys.d = false;
+    keys.shift = false;
+    touchState.moveX = 0;
+    touchState.moveY = 0;
+    touchState.sprint = false;
+    mouseLookActive = false;
   }
 
-  function bindInput() {
-    document.addEventListener("keydown", function (e) {
-      if (!gameRunning || gamePaused || (ui() && ui().isModalOpen())) return;
-      var code = e.code;
-      if (code === "KeyW" || code === "ArrowUp") keys.w = true;
-      else if (code === "KeyS" || code === "ArrowDown") keys.s = true;
-      else if (code === "KeyA" || code === "ArrowLeft") keys.a = true;
-      else if (code === "KeyD" || code === "ArrowRight") keys.d = true;
-      else if (code === "ShiftLeft" || code === "ShiftRight") keys.shift = true;
-      else if (code === "KeyC") {
-        player.crouched = !player.crouched;
-      } else if (code === "KeyF") {
-        toggleLantern();
-      } else if (code === "KeyE") {
-        triggerInteract();
-      } else if (code === "Space") {
-        if (activeSkillCheck) {
-          e.preventDefault();
-          attemptSkillCheck();
+  function safeExitPointerLock() {
+    if (document.pointerLockElement && document.exitPointerLock) {
+      try { document.exitPointerLock(); } catch (err) {}
+    }
+    pointerLocked = false;
+  }
+
+  function bindInputs() {
+    if (inputsBound) return;
+    inputsBound = true;
+
+    window.addEventListener("keydown", function (e) {
+      if (!gameRunning) return;
+      var tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+
+      if (e.code === "KeyW" || e.code === "ArrowUp") keys.w = true;
+      else if (e.code === "KeyS" || e.code === "ArrowDown") keys.s = true;
+      else if (e.code === "KeyA" || e.code === "ArrowLeft") keys.a = true;
+      else if (e.code === "KeyD" || e.code === "ArrowRight") keys.d = true;
+      else if (e.code === "ShiftLeft" || e.code === "ShiftRight") keys.shift = true;
+      else if (e.code === "KeyC" || e.code === "ControlLeft") toggleCrouch();
+      else if (e.code === "KeyF") toggleLantern();
+      else if (e.code === "KeyE") interactWithFocused();
+      else if (e.code === "KeyP" || e.code === "Escape") {
+        var modalOpen = ui() && typeof ui().isModalOpen === "function" && ui().isModalOpen();
+        if (!modalOpen && window.GameEngine) {
+          if (gamePaused) window.GameEngine.resumeGame();
+          else window.GameEngine.pauseGame();
         }
       }
     });
 
-    document.addEventListener("keyup", function (e) {
-      var code = e.code;
-      if (code === "KeyW" || code === "ArrowUp") keys.w = false;
-      else if (code === "KeyS" || code === "ArrowDown") keys.s = false;
-      else if (code === "KeyA" || code === "ArrowLeft") keys.a = false;
-      else if (code === "KeyD" || code === "ArrowRight") keys.d = false;
-      else if (code === "ShiftLeft" || code === "ShiftRight") keys.shift = false;
+    window.addEventListener("keyup", function (e) {
+      if (e.code === "KeyW" || e.code === "ArrowUp") keys.w = false;
+      else if (e.code === "KeyS" || e.code === "ArrowDown") keys.s = false;
+      else if (e.code === "KeyA" || e.code === "ArrowLeft") keys.a = false;
+      else if (e.code === "KeyD" || e.code === "ArrowRight") keys.d = false;
+      else if (e.code === "ShiftLeft" || e.code === "ShiftRight") keys.shift = false;
     });
 
     document.addEventListener("pointerlockchange", function () {
       pointerLocked = document.pointerLockElement === canvasEl;
     });
 
-    document.addEventListener("mousemove", function (e) {
-      if (!gameRunning || gamePaused || (ui() && ui().isModalOpen())) return;
-      var sens = Number(currentSettings.sensitivity) || 1.0;
-      var inv = currentSettings.invertY ? -1 : 1;
+    window.addEventListener("mousemove", function (e) {
+      if (!gameRunning || gamePaused) return;
+      if (ui() && typeof ui().isModalOpen === "function" && ui().isModalOpen()) return;
+      if (!pointerLocked && !mouseLookActive) return;
 
-      if (pointerLocked) {
-        player.yaw -= e.movementX * 0.0024 * sens;
-        player.pitch = clamp(player.pitch - e.movementY * 0.0022 * sens * inv, -1.32, 1.32);
-      } else if (mouseLookActive) {
-        var dx = e.clientX - lastMouseX;
-        var dy = e.clientY - lastMouseY;
-        lastMouseX = e.clientX;
-        lastMouseY = e.clientY;
-        player.yaw -= dx * 0.0038 * sens;
-        player.pitch = clamp(player.pitch - dy * 0.0034 * sens * inv, -1.32, 1.32);
-      }
+      var dx = pointerLocked ? (e.movementX || 0) : (e.clientX - lastMouseX);
+      var dy = pointerLocked ? (e.movementY || 0) : (e.clientY - lastMouseY);
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+
+      var sens = 0.0023 * (Number(currentSettings.sensitivity) || 1.0);
+      var ySign = currentSettings.invertY ? -1 : 1;
+      player.yaw -= dx * sens;
+      player.pitch = clamp(player.pitch - dy * sens * ySign, -1.42, 1.42);
     });
 
-    document.addEventListener("mousedown", function (e) {
-      if (!gameRunning || gamePaused || (ui() && ui().isModalOpen())) return;
-      if (e.target !== canvasEl) return;
+    window.addEventListener("mousedown", function (e) {
+      if (!gameRunning || gamePaused) return;
+      if (ui() && typeof ui().isModalOpen === "function" && ui().isModalOpen()) return;
+      if (!canvasEl || e.target !== canvasEl) return;
+
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+
       if (e.button === 0) {
-        if (player.focusedInteractable && player.focusedInteractable.kind === "draggable") {
-          startDragFocused();
-        } else if (pointerLocked) {
-          triggerInteract();
-        } else {
-          // Request pointer lock on desktop, or fall back to drag-look
-          if (canvasEl && canvasEl.requestPointerLock && (!ui() || !ui().isTouchActive())) {
-            try { canvasEl.requestPointerLock(); } catch (err) {}
-          }
-          mouseLookActive = true;
-          lastMouseX = e.clientX;
-          lastMouseY = e.clientY;
-          triggerInteract();
+        var target = findFocusedTarget();
+        if (target && target.kind === "draggable") {
+          startDrag(target);
+          return;
         }
+        mouseLookActive = true;
+        if (canvasEl.requestPointerLock && !pointerLocked) {
+          try {
+            var lockRes = canvasEl.requestPointerLock();
+            if (lockRes && typeof lockRes.catch === "function") {
+              lockRes.catch(function () {});
+            }
+          } catch (err) {}
+        }
+      } else if (e.button === 2) {
+        mouseLookActive = true;
       }
     });
 
-    document.addEventListener("mouseup", function (e) {
-      if (e.button === 0) {
-        mouseLookActive = false;
-        releaseDrag();
-      }
-    });
-
-    window.addEventListener("paleorchard:touch-action", function (e) {
-      if (!gameRunning || gamePaused || !e || !e.detail) return;
-      var a = e.detail.action;
-      var active = e.detail.active;
-      if (a === "interact") triggerInteract();
-      else if (a === "lantern") toggleLantern();
-      else if (a === "skillcheck") attemptSkillCheck();
-      else if (a === "crouch") player.crouched = !!active;
-      else if (a === "drag") {
-        if (active) startDragFocused();
-        else releaseDrag();
-      }
-    });
-
-    window.addEventListener("blur", function () {
-      keys.w = keys.a = keys.s = keys.d = keys.shift = false;
+    window.addEventListener("mouseup", function () {
       mouseLookActive = false;
       releaseDrag();
     });
@@ -1573,122 +1454,219 @@
     window.addEventListener("resize", function () {
       applyRendererSettings(currentSettings);
     });
+
+    window.addEventListener("paleorchard:touch-move", function (e) {
+      if (!e || !e.detail) return;
+      touchState.moveX = clamp(Number(e.detail.x) || 0, -1, 1);
+      touchState.moveY = clamp(Number(e.detail.y) || 0, -1, 1);
+      if (typeof e.detail.sprint === "boolean") touchState.sprint = e.detail.sprint;
+    });
+
+    window.addEventListener("paleorchard:touch-look", function (e) {
+      if (!gameRunning || gamePaused || !e || !e.detail) return;
+      var sens = 0.004 * (Number(currentSettings.sensitivity) || 1.0);
+      var ySign = currentSettings.invertY ? -1 : 1;
+      player.yaw -= (Number(e.detail.dx) || 0) * sens;
+      player.pitch = clamp(player.pitch - (Number(e.detail.dy) || 0) * sens * ySign, -1.42, 1.42);
+    });
+
+    window.addEventListener("paleorchard:touch-action", function (e) {
+      if (!gameRunning || !e || !e.detail) return;
+      var act = e.detail.action;
+      if (act === "interact") interactWithFocused();
+      else if (act === "lantern") toggleLantern();
+      else if (act === "crouch") toggleCrouch();
+      else if (act === "pause" && window.GameEngine) {
+        if (gamePaused) window.GameEngine.resumeGame();
+        else window.GameEngine.pauseGame();
+      }
+    });
   }
 
   /* ========================================================================
-     SAVE / RESTORE HELPERS & PUBLIC ENGINE INTERFACE
+     SAVE / INVENTORY / FLAG HELPERS (USED BY gameplay.js)
      ======================================================================== */
   function syncSaveState() {
     var u = ui();
-    if (!u) return;
-    var active = u.getActiveSave();
-    if (!active) return;
-    active.playerState = {
+    var save = u && typeof u.getActiveSave === "function" ? u.getActiveSave() : null;
+    if (!save) return;
+    save.flags = Object.assign({}, save.flags || {}, engineFlags);
+    save.playerState = {
       x: Number(player.x.toFixed(2)),
       y: Number(player.y.toFixed(2)),
       z: Number(player.z.toFixed(2)),
       yaw: Number(player.yaw.toFixed(3)),
-      pitch: Number(player.pitch.toFixed(3))
+      pitch: Number(player.pitch.toFixed(3)),
+      oil: Math.round(player.oil),
+      composure: Math.round(player.composure),
+      stamina: Math.round(player.stamina),
+      lanternOn: !!player.lanternOn
     };
-    active.lanternOil = Math.round(player.oil);
-    active.composure = Math.round(player.composure);
-    u.saveActiveSlot();
+    if (typeof u.saveActiveSlot === "function") u.saveActiveSlot();
+  }
+
+  function addInventoryItem(item) {
+    if (!item || !item.id) return;
+    var u = ui();
+    var save = u && typeof u.getActiveSave === "function" ? u.getActiveSave() : null;
+    if (!save) return;
+    if (!Array.isArray(save.inventory)) save.inventory = [];
+
+    var existing = null;
+    for (var i = 0; i < save.inventory.length; i++) {
+      if (save.inventory[i].id === item.id) {
+        existing = save.inventory[i];
+        break;
+      }
+    }
+    if (existing) {
+      existing.qty = (Number(existing.qty) || 1) + (Number(item.qty) || 1);
+    } else {
+      save.inventory.push(Object.assign({ qty: 1 }, item));
+    }
+
+    if (typeof u.updateInventory === "function") u.updateInventory(save.inventory, save.mapState);
+    if (typeof u.saveActiveSlot === "function") u.saveActiveSlot();
+  }
+
+  function hasItem(id) {
+    var u = ui();
+    var save = u && typeof u.getActiveSave === "function" ? u.getActiveSave() : null;
+    if (!save || !Array.isArray(save.inventory)) return false;
+    for (var i = 0; i < save.inventory.length; i++) {
+      if (save.inventory[i].id === id) return true;
+    }
+    return false;
+  }
+
+  function setFlag(key, val) {
+    engineFlags[key] = (typeof val === "undefined") ? true : val;
+    var u = ui();
+    var save = u && typeof u.getActiveSave === "function" ? u.getActiveSave() : null;
+    if (save) {
+      save.flags = Object.assign({}, save.flags || {}, engineFlags);
+    }
+  }
+
+  function hasFlag(key) {
+    var u = ui();
+    var save = u && typeof u.getActiveSave === "function" ? u.getActiveSave() : null;
+    return !!(engineFlags[key] || (save && save.flags && save.flags[key]));
+  }
+
+  function refillLantern(amount) {
+    player.oil = clamp(player.oil + (Number(amount) || 0), 0, 100);
+  }
+
+  /* ========================================================================
+     LIFECYCLE (window.GameEngine & window.PaleOrchardEngine)
+     ======================================================================== */
+  function resetPlayerToSpawn(spawnObj) {
+    var sx = (spawnObj && isFinite(spawnObj.x)) ? Number(spawnObj.x) : 0;
+    var sz = (spawnObj && isFinite(spawnObj.z)) ? Number(spawnObj.z) : 134;
+    var sy = (spawnObj && isFinite(spawnObj.y)) ? Number(spawnObj.y) : sampleFloorY(sx, sz, 0);
+
+    player.x = sx;
+    player.y = sy;
+    player.z = sz;
+    player.vx = 0;
+    player.vy = 0;
+    player.vz = 0;
+    player.yaw = (spawnObj && isFinite(spawnObj.yaw)) ? Number(spawnObj.yaw) : 0;
+    player.pitch = (spawnObj && isFinite(spawnObj.pitch)) ? Number(spawnObj.pitch) : 0;
+    player.grounded = true;
+    player.crouched = false;
+    player.sprinting = false;
+    player.height = STAND_HEIGHT;
+    player.eyeY = EYE_OFFSET_STAND;
+    player.stamina = (spawnObj && isFinite(spawnObj.stamina)) ? clamp(Number(spawnObj.stamina), 0, 100) : 100;
+    player.composure = (spawnObj && isFinite(spawnObj.composure)) ? clamp(Number(spawnObj.composure), 0, 100) : 100;
+    player.oil = (spawnObj && isFinite(spawnObj.oil)) ? clamp(Number(spawnObj.oil), 0, 100) : 100;
+    player.lanternOn = (spawnObj && typeof spawnObj.lanternOn === "boolean") ? spawnObj.lanternOn : true;
+    player.lastSafeX = sx;
+    player.lastSafeY = sy;
+    player.lastSafeZ = sz;
+    player.draggingObj = null;
+    player.focusedInteractable = null;
   }
 
   function startSession(saveData, isNew) {
     if (!window.THREE) {
-      if (ui()) ui().showToast("Three.js library missing. Check vendor/three.min.js.", "error");
+      if (ui() && typeof ui().showToast === "function") {
+        ui().showToast("Three.js failed to load. Check vendor/three.min.js.", "error");
+      }
       return;
     }
 
-    var bootAssets = assets() && assets().generateAllAsync
-      ? assets().generateAllAsync({ showProgress: false })
-      : Promise.resolve();
-
-    bootAssets.then(function () {
+    if (window.TitleScene && typeof window.TitleScene.pause === "function") {
       window.TitleScene.pause();
-      ensureRenderer();
-      buildGameScene();
-      setupRightTouchStickVisual();
+    }
 
-      if (isNew && worldInstance && worldInstance.resetState) {
-        worldInstance.resetState();
-      } else if (worldInstance && worldInstance.applySaveFlags) {
-        worldInstance.applySaveFlags(saveData);
-      }
+    ensureRenderer();
+    buildGameScene();
+    clearKeys();
+    releaseDrag();
 
-      // Restore player transform
-      var ps = (!isNew && saveData && saveData.playerState) ? saveData.playerState : { x: 0, y: 0, z: 134, yaw: 0, pitch: 0 };
-      player.x = typeof ps.x === "number" ? ps.x : 0;
-      player.y = typeof ps.y === "number" ? ps.y : 0;
-      player.z = typeof ps.z === "number" ? ps.z : 134;
-      player.yaw = typeof ps.yaw === "number" ? ps.yaw : 0;
-      player.pitch = typeof ps.pitch === "number" ? ps.pitch : 0;
-      player.vx = player.vy = player.vz = 0;
-      player.oil = typeof saveData.lanternOil === "number" ? saveData.lanternOil : 100;
-      player.composure = typeof saveData.composure === "number" ? saveData.composure : 100;
-      player.stamina = 100;
-      player.lanternOn = player.oil > 0;
-      player.crouched = false;
-      player.draggingObj = null;
+    var sv = saveData || (ui() && typeof ui().getActiveSave === "function" ? ui().getActiveSave() : null);
+    if (isNew) {
+      engineFlags = {};
+      resetPlayerToSpawn(worldInstance && worldInstance.spawn ? worldInstance.spawn : null);
+    } else {
+      engineFlags = Object.assign({}, (sv && sv.flags) || {});
+      var ps = (sv && (sv.playerState || sv.checkpointState)) || (worldInstance && worldInstance.spawn) || null;
+      resetPlayerToSpawn(ps);
+    }
 
-      applyRendererSettings(getSettings());
+    if (worldInstance && typeof worldInstance.applySaveFlags === "function") {
+      worldInstance.applySaveFlags({ flags: engineFlags });
+    }
 
-      gameRunning = true;
-      gamePaused = false;
-      gameLastTs = 0;
-      accumulator = 0;
+    gameRunning = true;
+    gamePaused = false;
+    gameLastTs = 0;
+    accumulator = 0;
 
-      if (sfx()) {
-        sfx().unlock();
-        sfx().setMode("gameplay");
-        sfx().setPaused(false);
-      }
-
-      if (isNew && ui()) {
-        ui().showSubtitle("The wagon died near the gate. Clara's notes said the lantern keeps the path clear.", 5800);
-      }
-
-      if (gameRafId !== null) window.cancelAnimationFrame(gameRafId);
-      gameRafId = window.requestAnimationFrame(gameLoop);
-    });
+    if (sfx() && typeof sfx().setMode === "function") sfx().setMode("game");
+    if (gameRafId !== null) window.cancelAnimationFrame(gameRafId);
+    gameRafId = window.requestAnimationFrame(stepGame);
   }
 
+  bindInputs();
+
   window.GameEngine = {
-    startNewGame: function (saveData) {
-      startSession(saveData, true);
-    },
-    loadGame: function (saveData) {
-      startSession(saveData, false);
-    },
+    startNewGame: function (saveData) { startSession(saveData, true); },
+    loadGame: function (saveData) { startSession(saveData, false); },
     pauseGame: function () {
       gamePaused = true;
-      syncSaveState();
-      if (sfx()) sfx().setPaused(true);
       releaseDrag();
+      clearKeys();
+      safeExitPointerLock();
+      syncSaveState();
     },
     resumeGame: function () {
       gamePaused = false;
       gameLastTs = 0;
-      if (sfx()) sfx().setPaused(false);
     },
     returnToTitle: function () {
-      syncSaveState();
       gameRunning = false;
       gamePaused = false;
+      releaseDrag();
+      clearKeys();
+      safeExitPointerLock();
       if (gameRafId !== null) {
         window.cancelAnimationFrame(gameRafId);
         gameRafId = null;
       }
-      if (sfx()) {
-        sfx().setPaused(false);
-        sfx().setMode("title");
+      syncSaveState();
+      if (window.TitleScene && typeof window.TitleScene.start === "function") {
+        window.TitleScene.start();
       }
-      releaseDrag();
     },
     onSettingsChange: function (s) {
       applyRendererSettings(s);
-    }
+    },
+    isRunning: function () { return gameRunning; },
+    isPaused: function () { return gamePaused; }
   };
 
   window.PaleOrchardEngine = {
@@ -1696,78 +1674,27 @@
     getScene: function () { return gameScene; },
     getCamera: function () { return gameCamera; },
     getWorld: function () { return worldInstance; },
-    refillLantern: function (amount) {
-      player.oil = Math.min(100, player.oil + (amount || 45));
-      if (sfx()) sfx().playFuelSlosh(0.65);
-    },
-    startSkillCheck: startSkillCheck,
-    releaseDrag: releaseDrag,
-    syncSaveState: syncSaveState,
-    injectPs1VertexSnap: injectPs1VertexSnap,
+    getRenderer: function () { return renderer; },
     applyPs1ToScene: applyPs1ToScene,
-    addInventoryItem: function (item) {
-      var u = ui();
-      if (!u) return;
-      var active = u.getActiveSave();
-      if (!active) return;
-      active.inventory = Array.isArray(active.inventory) ? active.inventory : [];
-      var exists = active.inventory.some(function (it) { return it.id === item.id; });
-      if (!exists) active.inventory.push(item);
-      u.updateInventory(active.inventory, active.mapState);
-      u.recordDiscovery("item", item.id);
-      if (sfx()) sfx().playPickup();
+    injectPs1VertexSnap: injectPs1VertexSnap,
+    refillLantern: refillLantern,
+    addInventoryItem: addInventoryItem,
+    hasItem: hasItem,
+    setFlag: setFlag,
+    hasFlag: hasFlag,
+    syncSaveState: syncSaveState,
+    releaseDrag: releaseDrag,
+    interactWithFocused: interactWithFocused,
+    toggleLantern: toggleLantern,
+    toggleCrouch: toggleCrouch,
+    resolveCollisions: resolveCollisions,
+    setTouchInput: function (moveX, moveY, sprint) {
+      touchState.moveX = clamp(Number(moveX) || 0, -1, 1);
+      touchState.moveY = clamp(Number(moveY) || 0, -1, 1);
+      if (typeof sprint === "boolean") touchState.sprint = sprint;
     },
-    hasItem: function (id) {
-      var u = ui();
-      var active = u && u.getActiveSave();
-      if (!active || !Array.isArray(active.inventory)) return false;
-      return active.inventory.some(function (it) { return it.id === id; });
-    },
-    setFlag: function (flag, val) {
-      var u = ui();
-      var active = u && u.getActiveSave();
-      if (!active) return;
-      active.flags = active.flags || {};
-      active.flags[flag] = typeof val === "undefined" ? true : val;
-      u.saveActiveSlot();
-    },
-    hasFlag: function (flag) {
-      var u = ui();
-      var active = u && u.getActiveSave();
-      return !!(active && active.flags && active.flags[flag]);
-    },
-    unlockSector: function (sectorId, label, chapter) {
-      var u = ui();
-      var active = u && u.getActiveSave();
-      if (!active) return;
-      active.mapState = active.mapState || { current: sectorId, visited: [], locked: [] };
-      active.mapState.current = sectorId;
-      if (active.mapState.visited.indexOf(sectorId) === -1) active.mapState.visited.push(sectorId);
-      active.mapState.locked = (active.mapState.locked || []).filter(function (id) { return id !== sectorId; });
-      if (label) active.location = label;
-      if (chapter) active.chapter = chapter;
-      u.setChapterBanner(active.chapter, active.location);
-      u.updateInventory(active.inventory, active.mapState);
-      u.saveActiveSlot();
+    onSettingsChange: function (s) {
+      applyRendererSettings(s);
     }
   };
-
-  bindInput();
-
-  /* Notify ui.js that window.TitleScene is ready once Three.js arrives */
-  function announceTitleReady() {
-    try {
-      window.dispatchEvent(new CustomEvent("paleorchard:titlescene-ready"));
-    } catch (err) {}
-  }
-
-  window.addEventListener("paleorchard:three-ready", function (e) {
-    if (e && e.detail && e.detail.loaded) {
-      announceTitleReady();
-    }
-  });
-
-  if (window.THREE) {
-    announceTitleReady();
-  }
 })();
